@@ -97,16 +97,19 @@ def _serialize_symbols(symbols: List[Dict[str, str]]) -> str:
 
 
 def _restore_hip3_mappings(symbols: List[Dict[str, str]]) -> None:
-    """Restore HIP-3 symbol mappings from stored or freshly fetched metadata."""
+    """Restore HIP-3 and mixed-case symbol mappings from stored or freshly fetched metadata."""
     for entry in symbols:
         if not isinstance(entry, dict):
-            continue
-        if entry.get("type") != "hip3":
             continue
         internal_symbol = SymbolMapper.to_internal(str(entry.get("symbol") or ""), "hyperliquid")
         if not internal_symbol:
             continue
-        SymbolMapper.register_hip3_mapping(internal_symbol, f"xyz:{internal_symbol}")
+        if entry.get("type") == "hip3":
+            SymbolMapper.register_hip3_mapping(internal_symbol, f"xyz:{internal_symbol}")
+            continue
+        raw_name = str(entry.get("name") or "").strip()
+        if raw_name and raw_name != internal_symbol and raw_name.upper() == internal_symbol:
+            SymbolMapper.register_hyperliquid_mapping(internal_symbol, raw_name)
 
 
 def _validate_symbol_tradability(symbol: str, environment: str = "testnet") -> bool:
@@ -151,10 +154,13 @@ def fetch_remote_symbols(environment: str = "testnet") -> List[Dict[str, str]]:
         raw_symbol = entry.get("name") or entry.get("symbol")
         if not raw_symbol:
             continue
-        symbol = str(raw_symbol).upper()
+        raw_symbol_str = str(raw_symbol).strip()
+        symbol = raw_symbol_str.upper()
         if symbol in seen:
             continue
         seen.add(symbol)
+        if raw_symbol_str != symbol:
+            SymbolMapper.register_hyperliquid_mapping(symbol, raw_symbol_str)
 
         results.append(
             {

@@ -256,7 +256,31 @@ class HyperliquidTradingClient:
             raise
 
     def _get_exchange_symbol(self, symbol: str) -> str:
-        return SymbolMapper.to_exchange(symbol, "hyperliquid")
+        mapped = SymbolMapper.to_exchange(symbol, "hyperliquid")
+        name_to_coin = getattr(getattr(self, "sdk_info", None), "name_to_coin", None)
+        if isinstance(name_to_coin, dict) and name_to_coin:
+            if mapped in name_to_coin:
+                return name_to_coin[mapped]
+            mapped_upper = mapped.upper()
+            for coin_key, coin_name in name_to_coin.items():
+                if str(coin_key).upper() == mapped_upper:
+                    SymbolMapper.register_hyperliquid_mapping(
+                        SymbolMapper.to_internal(coin_name, "hyperliquid"),
+                        coin_name,
+                    )
+                    return coin_name
+        return mapped
+
+    def _get_cached_sz_decimals(self, exchange_symbol: str) -> Optional[int]:
+        """Look up szDecimals from initialized SDK metadata when available."""
+        sdk_info = getattr(self, "sdk_info", None)
+        coin_to_asset = getattr(sdk_info, "coin_to_asset", None)
+        asset_to_sz = getattr(sdk_info, "asset_to_sz_decimals", None)
+        if isinstance(coin_to_asset, dict) and isinstance(asset_to_sz, dict):
+            asset_id = coin_to_asset.get(exchange_symbol)
+            if asset_id is not None and asset_id in asset_to_sz:
+                return int(asset_to_sz[asset_id])
+        return None
 
     def _hip3_trade_error(self, symbol: str) -> Optional[str]:
         if not SymbolMapper.is_hip3_symbol(symbol):
@@ -2686,12 +2710,14 @@ class HyperliquidTradingClient:
         is_hip3 = SymbolMapper.is_hip3_symbol(symbol)
         exchange_symbol = self._get_exchange_symbol(symbol)
         info_url = "https://api.hyperliquid.xyz/info" if is_hip3 else f"{self.api_url}/info"
+        cached_sz_decimals = self._get_cached_sz_decimals(exchange_symbol)
+        default_sz_decimals = cached_sz_decimals if cached_sz_decimals is not None else 5
 
         try:
-            # Default fallbacks
-            price_decimals = 1
-            price_tick = Decimal('0.1')
-            size_decimals = 5
+            # Default fallbacks derived from Hyperliquid perp rule: max price decimals = 6 - szDecimals
+            size_decimals = default_sz_decimals
+            price_decimals = max(0, 6 - size_decimals)
+            price_tick = Decimal('1').scaleb(-price_decimals)
             size_step = Decimal('1').scaleb(-size_decimals)
 
             # Fetch meta for size precision
@@ -2704,11 +2730,18 @@ class HyperliquidTradingClient:
             data = response.json()
             universe = data.get('universe', [])
 
+            exchange_symbol_upper = exchange_symbol.upper()
             for asset in universe:
-                if asset.get('name') == exchange_symbol:
-                    size_decimals = asset.get('szDecimals', 5)
+                asset_name = str(asset.get('name') or '')
+                if asset_name == exchange_symbol or asset_name.upper() == exchange_symbol_upper:
+                    exchange_symbol = asset_name
+                    size_decimals = int(asset.get('szDecimals', default_sz_decimals))
                     break
 
+            max_price_decimals = max(0, 6 - size_decimals)
+            min_price_tick = Decimal('1').scaleb(-max_price_decimals)
+            price_decimals = max_price_decimals
+            price_tick = min_price_tick
             size_step = Decimal('1').scaleb(-size_decimals)
 
             # Fetch order book to infer tick size
@@ -2730,21 +2763,15 @@ class HyperliquidTradingClient:
                                 continue
 
                 if price_samples:
-                    inferred_tick = self._infer_price_tick(price_samples)
-                    if inferred_tick is not None and inferred_tick > 0:
-                        price_tick = inferred_tick
+                    # Hyperliquid perp price rule: <= 5 significant figures (integers always valid)
+                    # and <= (6 - szDecimals) decimal places.
+                    protocol_tick = max(min_price_tick, self._sigfig_tick(price_samples[0], 5))
+                    if protocol_tick > 0:
+                        price_tick = protocol_tick
                         price_decimals = max(0, -price_tick.as_tuple().exponent)
                         logger.info(
-                            f"[PRECISION] {symbol} inferred tick={price_tick} "
-                            f"(price_decimals={price_decimals})"
-                        )
-                    else:
-                        max_decimals = max(0, max(-p.as_tuple().exponent for p in price_samples))
-                        price_decimals = max_decimals
-                        price_tick = Decimal('1').scaleb(-price_decimals)
-                        logger.warning(
-                            f"[PRECISION] {symbol} unable to compute tick, "
-                            f"using decimals-based fallback price_tick={price_tick}"
+                            f"[PRECISION] {symbol} tick={price_tick} "
+                            f"(price_decimals={price_decimals}, szDecimals={size_decimals})"
                         )
                 else:
                     logger.warning(f"[PRECISION] {symbol} no order book data, using default tick={price_tick}")
@@ -2766,12 +2793,12 @@ class HyperliquidTradingClient:
 
         except Exception as e:
             logger.error(f"[PRECISION] Failed to fetch precision for {symbol}: {e}")
-            # Fallback to conservative defaults
+            fallback_price_decimals = max(0, 6 - default_sz_decimals)
             return {
-                'price_decimals': 1,
-                'size_decimals': 5,
-                'price_tick': Decimal('0.1'),
-                'size_step': Decimal('1e-5'),
+                'price_decimals': fallback_price_decimals,
+                'size_decimals': default_sz_decimals,
+                'price_tick': Decimal('1').scaleb(-fallback_price_decimals),
+                'size_step': Decimal('1').scaleb(-default_sz_decimals),
             }
 
     def _round_to_precision(
@@ -2807,7 +2834,10 @@ class HyperliquidTradingClient:
                 value = value * float(slippage)
 
         if is_price:
+            max_price_decimals = max(0, 6 - int(size_decimals)) if size_decimals is not None else price_decimals
+            min_decimal_step = Decimal('1').scaleb(-max_price_decimals)
             step = price_tick if price_tick is not None else Decimal('1').scaleb(-price_decimals)
+            step = max(step, min_decimal_step)
             return self._round_to_step(value, step, sigfigs=5, prefer_up=is_buy, force_aggressive=force_aggressive)
         else:
             step = size_step if size_step is not None else Decimal('1').scaleb(-size_decimals)
@@ -2829,16 +2859,21 @@ class HyperliquidTradingClient:
         except (InvalidOperation, TypeError, ValueError):
             step_dec = Decimal('0')
 
-        if step_dec <= 0:
-            base_dec = self._limit_sigfigs(value, sigfigs, prefer_up) if sigfigs else Decimal(str(value))
-            return float(base_dec)
-
         try:
             base_dec = Decimal(str(value))
         except (InvalidOperation, TypeError, ValueError):
             base_dec = Decimal(str(float(value)))
 
+        if sigfigs:
+            step_dec = max(step_dec, self._sigfig_tick(base_dec, sigfigs))
+
+        if step_dec <= 0:
+            base_dec = self._limit_sigfigs(base_dec, sigfigs, prefer_up) if sigfigs else base_dec
+            return float(base_dec)
+
         limited_base = self._limit_sigfigs(base_dec, sigfigs, prefer_up) if sigfigs else base_dec
+        if sigfigs:
+            step_dec = max(step_dec, self._sigfig_tick(limited_base, sigfigs))
 
         try:
             steps = (limited_base / step_dec).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
@@ -2861,8 +2896,33 @@ class HyperliquidTradingClient:
                 quantized -= step_dec
                 if quantized <= 0:
                     quantized = step_dec
+            if sigfigs:
+                post_sigfig_tick = self._sigfig_tick(quantized, sigfigs)
+                if post_sigfig_tick > step_dec:
+                    quantized = self._limit_sigfigs(quantized, sigfigs, prefer_up)
 
         return float(quantized.normalize())
+
+    def _sigfig_tick(self, value: Any, sigfigs: Optional[int]) -> Decimal:
+        """
+        Compute the minimum tick quantum implied by Hyperliquid's significant-figure rule.
+        Integer prices are always allowed on Hyperliquid regardless of significant figures,
+        so the significant-figure quantum never exceeds 1.
+        """
+        if not sigfigs or sigfigs <= 0:
+            return Decimal('0')
+        try:
+            dec = value if isinstance(value, Decimal) else Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            return Decimal('0')
+        if dec.is_zero():
+            return Decimal('0')
+        numeric = abs(float(dec))
+        if numeric == 0 or math.isnan(numeric) or math.isinf(numeric):
+            return Decimal('0')
+        exponent = math.floor(math.log10(numeric))
+        quant_exp = min(0, exponent - sigfigs + 1)
+        return Decimal('1').scaleb(quant_exp)
 
     def _limit_sigfigs(self, value: Any, sigfigs: Optional[int], prefer_up: Optional[bool] = None) -> Decimal:
         """
@@ -2879,13 +2939,9 @@ class HyperliquidTradingClient:
         if dec.is_zero():
             return Decimal('0')
 
-        numeric = float(dec)
-        if math.isnan(numeric) or math.isinf(numeric):
+        quant = self._sigfig_tick(dec, sigfigs)
+        if quant <= 0:
             return dec
-
-        exponent = math.floor(math.log10(abs(numeric)))
-        quant_exp = exponent - sigfigs + 1
-        quant = Decimal('1').scaleb(quant_exp)
 
         rounding_mode = ROUND_HALF_UP
         if prefer_up is True:

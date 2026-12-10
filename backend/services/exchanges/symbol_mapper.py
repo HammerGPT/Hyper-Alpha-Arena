@@ -44,7 +44,19 @@ class SymbolMapper:
         }
     }
 
+    # Built-in Hyperliquid mixed-case native perpetual coin names (internal uppercase -> Hyperliquid coin)
+    HYPERLIQUID_SPECIAL_MAPPINGS: Dict[str, str] = {
+        "KPEPE": "kPEPE",
+        "KSHIB": "kSHIB",
+        "KBONK": "kBONK",
+        "KFLOKI": "kFLOKI",
+        "KLUNC": "kLUNC",
+        "KNEIRO": "kNEIRO",
+        "KDOGS": "kDOGS",
+    }
+
     _hip3_mappings: Dict[str, str] = {}
+    _hyperliquid_mappings: Dict[str, str] = {}
 
     @classmethod
     def register_hip3_mapping(cls, internal: str, exchange: str) -> None:
@@ -66,6 +78,20 @@ class SymbolMapper:
         cls._hip3_mappings.clear()
 
     @classmethod
+    def register_hyperliquid_mapping(cls, internal: str, exchange: str) -> None:
+        """Register a native Hyperliquid internal (uppercase) -> exchange (mixed-case) coin mapping."""
+        internal_symbol = str(internal or "").strip().upper()
+        exchange_symbol = str(exchange or "").strip()
+        if not internal_symbol or not exchange_symbol:
+            return
+        cls._hyperliquid_mappings[internal_symbol] = exchange_symbol
+
+    @classmethod
+    def clear_hyperliquid_mappings(cls) -> None:
+        """Clear dynamically registered Hyperliquid mixed-case mappings."""
+        cls._hyperliquid_mappings.clear()
+
+    @classmethod
     def to_exchange(cls, symbol: str, exchange: str) -> str:
         """
         Convert internal symbol to exchange-specific format.
@@ -80,10 +106,20 @@ class SymbolMapper:
         exchange = exchange.lower()
 
         if exchange == "hyperliquid":
-            upper = str(symbol or "").upper()
+            symbol_str = str(symbol or "").strip()
+            if not symbol_str:
+                return ""
+            if symbol_str.lower().startswith("xyz:"):
+                suffix = symbol_str.split(":", 1)[1].upper()
+                return cls._hip3_mappings.get(suffix, f"xyz:{suffix}")
+            upper = symbol_str.upper()
             if upper in cls._hip3_mappings:
                 return cls._hip3_mappings[upper]
-            return symbol
+            if upper in cls._hyperliquid_mappings:
+                return cls._hyperliquid_mappings[upper]
+            if upper in cls.HYPERLIQUID_SPECIAL_MAPPINGS:
+                return cls.HYPERLIQUID_SPECIAL_MAPPINGS[upper]
+            return upper
 
         # Check special mappings first
         special = cls.SPECIAL_MAPPINGS.get(exchange, {})
@@ -112,10 +148,12 @@ class SymbolMapper:
         exchange = exchange.lower()
 
         if exchange == "hyperliquid":
-            symbol_str = str(symbol or "")
+            symbol_str = str(symbol or "").strip()
+            if not symbol_str:
+                return ""
             if symbol_str.lower().startswith("xyz:"):
                 return symbol_str.split(":", 1)[1].upper()
-            return symbol
+            return symbol_str.upper()
 
         # Check reverse mappings first
         reverse = cls.REVERSE_MAPPINGS.get(exchange, {})
