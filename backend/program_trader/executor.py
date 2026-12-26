@@ -31,6 +31,30 @@ class ExecutionResult:
             self.logs = []
 
 
+
+_BLOCKED_DUNDER_ATTRS = frozenset({
+    "__class__", "__mro__", "__bases__", "__subclasses__",
+    "__globals__", "__builtins__", "__import__", "__code__",
+    "__closure__", "__loader__", "__spec__", "__dict__",
+})
+
+
+def _assert_no_sandbox_escape(code: str) -> None:
+    """Defense-in-depth AST check blocking Python sandbox-escape dunders and imports."""
+    tree = ast.parse(code)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            raise SecurityError("Direct imports are not permitted inside strategy sandbox")
+        if isinstance(node, ast.Attribute) and node.attr in _BLOCKED_DUNDER_ATTRS:
+            raise SecurityError(f"Blocked dunder attribute access: {node.attr}")
+        if isinstance(node, ast.Name) and node.id in _BLOCKED_DUNDER_ATTRS:
+            raise SecurityError(f"Blocked dunder symbol access: {node.id}")
+
+
+class SecurityError(ValueError):
+    """Raised when strategy code attempts a Python sandbox escape."""
+
+
 class ExecutionTimeoutError(Exception):
     """Raised when execution times out."""
     pass
@@ -205,6 +229,9 @@ class SandboxExecutor:
             "ActionType": ActionType,
             "log": self._log,
         }
+
+        # Defense-in-depth AST check against dunder sandbox escapes before exec()
+        _assert_no_sandbox_escape(code)
 
         # Execute code to define the class
         exec(code, restricted_globals)
