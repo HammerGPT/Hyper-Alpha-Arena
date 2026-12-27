@@ -61,6 +61,7 @@ export default function HyperliquidWalletSection({
   const [loading, setLoading] = useState(false)
   const [testingTestnet, setTestingTestnet] = useState(false)
   const [testingMainnet, setTestingMainnet] = useState(false)
+  const [depositHelpFor, setDepositHelpFor] = useState<number | null>(null)
 
   // One-click setup state
   const [setupProgress, setSetupProgress] = useState<Record<string, SetupProgress | null>>({
@@ -75,6 +76,7 @@ export default function HyperliquidWalletSection({
   const [mainnetDefaultLev, setMainnetDefaultLev] = useState(1)
 
   useEffect(() => {
+    setDepositHelpFor(null)
     loadWalletInfo()
   }, [accountId])
 
@@ -111,6 +113,7 @@ export default function HyperliquidWalletSection({
   }
 
   const handleOneClickSetup = async (environment: 'testnet' | 'mainnet') => {
+    if (environment === 'mainnet') setDepositHelpFor(null)
     const maxLeverage = environment === 'testnet' ? testnetMaxLev : mainnetMaxLev
     const defaultLeverage = environment === 'testnet' ? testnetDefaultLev : mainnetDefaultLev
 
@@ -138,6 +141,9 @@ export default function HyperliquidWalletSection({
       onWalletConfigured?.()
     } catch (err: any) {
       const errorCode = err?.errorCode
+      if (environment === 'mainnet' && err?.env === 'mainnet' && errorCode === WALLET_ERROR.NOT_DEPOSITED) {
+        setDepositHelpFor(accountId)
+      }
       const errorMap: Record<string, string> = {
         [WALLET_ERROR.NO_WALLET]: t('wallet.error.noWallet', 'No browser wallet detected. Please install MetaMask, Rabby, or another wallet extension.'),
         [WALLET_ERROR.NO_ACCOUNT]: t('wallet.error.noAccount', 'No account selected in wallet. Please unlock your wallet and try again.'),
@@ -351,6 +357,30 @@ export default function HyperliquidWalletSection({
             </div>
 
             {renderSetupProgress(environment)}
+
+            {environment === 'mainnet' && depositHelpFor === accountId && (
+              <div className="space-y-2 rounded border p-3 text-xs" role="status">
+                <p>{t('wallet.error.depositSteps')}</p>
+                <a className="inline-block underline" href="https://app.hyperliquid.xyz/trade"
+                  rel="noopener noreferrer" target="_blank">
+                  {t('wallet.error.openDeposit')}
+                </a>
+                <details>
+                  <summary className="cursor-pointer">{t('wallet.error.needArbitrum')}</summary>
+                  <p className="my-2 text-muted-foreground">{t('wallet.error.routeNotice')}</p>
+                  <div className="flex flex-col items-start gap-2">
+                    <a className="underline" href="https://www.bitpont.com/bridge/base/usdc/arbitrum/usdc/"
+                      rel="noopener noreferrer" target="_blank">
+                      {t('wallet.error.bridgeFromBase')}
+                    </a>
+                    <a className="underline" href="https://www.bitpont.com/swap/arbitrum/eth/usdc/"
+                      rel="noopener noreferrer" target="_blank">
+                      {t('wallet.error.swapOnArbitrum')}
+                    </a>
+                  </div>
+                </details>
+              </div>
+            )}
 
             <Button
               onClick={() => handleOneClickSetup(environment)}
