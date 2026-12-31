@@ -1161,6 +1161,12 @@
       "authorizationFailedWrongAccount": "Authorization failed. Please check that your wallet is switched to the correct account, then try again.",
       "notDepositedTestnet": "This wallet has not deposited on Hyperliquid Testnet. Please visit app.hyperliquid-testnet.xyz and deposit test USDC first.",
       "notDepositedMainnet": "This wallet has not deposited on Hyperliquid. Please visit app.hyperliquid.xyz and deposit USDC first.",
+      "depositSteps": "Check the networks and minimum deposit shown on Hyperliquid. If your wallet already holds USDC on a supported network, deposit there directly. Never fund an API wallet. Retry setup after the deposit is credited.",
+      "openDeposit": "Open Hyperliquid",
+      "needArbitrum": "Need USDC on Arbitrum?",
+      "routeNotice": "For the Arbitrum One route, receive native USDC in your own wallet first. Avoid USDC.e and keep ETH for gas. Bitpont is optional and may charge a fee. Check that the amount after fees meets the deposit minimum, then deposit on Hyperliquid.",
+      "bridgeFromBase": "Bridge USDC from Base to Arbitrum",
+      "swapOnArbitrum": "Swap ETH for USDC on Arbitrum",
       "setupFailed": "Wallet setup failed. Please try again."
     },
     "test": {
